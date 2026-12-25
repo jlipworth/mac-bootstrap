@@ -16,8 +16,8 @@ storage. The only private resource named here is the intended
 ## What it does
 
 1. Requires macOS on Apple silicon.
-2. Verifies Command Line Tools, or opens Apple's installer and asks you to
-   re-run after it completes.
+2. Verifies Command Line Tools, or opens Apple's installer and waits for it to
+   finish before continuing automatically.
 3. Installs Homebrew from a downloaded temporary installer.
 4. Installs GitHub CLI and the official standalone Codex CLI.
 5. Persists Homebrew and `~/.local/bin` in the normal Zsh login environment and

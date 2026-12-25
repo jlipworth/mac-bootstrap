@@ -166,8 +166,6 @@ teardown() { teardown_test_env; }
 }
 
 @test "download refuses a checksum mismatch before execution" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "echo should-not-run" > "${@: -1}"'
   # Exercise the macOS system Bash explicitly; its 3.2 EXIT-trap scoping
   # differs from newer Homebrew Bash releases.
@@ -182,10 +180,8 @@ teardown() { teardown_test_env; }
 }
 
 @test "download cleanup does not leak a RETURN trap into its caller" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "exit 0\n" > "${@: -1}"'
-  run bash -u -c '
+  run /bin/bash -u -c '
     source "$1"
     download_review_and_run test-installer https://example.invalid/install.sh ""
     later_function() { :; }
@@ -197,8 +193,6 @@ teardown() { teardown_test_env; }
 }
 
 @test "download cleanup removes the temporary file after curl failure" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "partial" > "${@: -1}"; exit 22'
   run /bin/bash -u -c '
     source "$1"
@@ -209,8 +203,6 @@ teardown() { teardown_test_env; }
 }
 
 @test "download cleanup removes the temporary file after installer failure" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "exit 42\n" > "${@: -1}"'
   run download_review_and_run test-installer https://example.invalid/install.sh ""
   [ "$status" -eq 42 ]
@@ -242,7 +234,7 @@ teardown() { teardown_test_env; }
   mkdir -p "$checkout"
   git -C "$checkout" init -q -b main
   git -C "$checkout" remote add origin "$MAC_SETUP_REMOTE"
-  printf 'doctor-bootstrap:\n\t@echo doctor-ok\n' > "$checkout/Makefile"
+  printf 'doctor-bootstrap:\n\t@echo doctor-ok\n' >"$checkout/Makefile"
   run checkout_mac_setup
   [ "$status" -eq 0 ]
   [[ "$output" == *"doctor-ok"* ]]
