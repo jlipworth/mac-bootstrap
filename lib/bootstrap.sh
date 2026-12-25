@@ -118,21 +118,49 @@ validate_platform() {
   die "This bootstrap supports Apple silicon (arm64) only."
 }
 
+system_git_bin() { printf '%s\n' '/usr/bin/git'; }
+
+clt_dev_dir() {
+  local dev_dir
+  dev_dir="$(xcode-select -p 2>/dev/null)" || return 1
+  [[ -n "$dev_dir" ]] || return 1
+  printf '%s\n' "$dev_dir"
+}
+
+clt_is_usable() {
+  local dev_dir="${1:-}" git_bin
+  if [[ -z "$dev_dir" ]]; then
+    dev_dir="$(clt_dev_dir)" || return 1
+  fi
+  [[ -x "$dev_dir/usr/bin/git" && -x "$dev_dir/usr/bin/make" ]] || return 1
+  git_bin="$(system_git_bin)"
+  [[ -x "$git_bin" ]] || return 1
+  "$git_bin" --version >/dev/null 2>&1
+}
+
 require_clt() {
   local wait_seconds="${MB_CLT_WAIT_SECONDS:-3600}"
   local started_at="$SECONDS"
+  local dev_dir=""
 
-  if xcode-select -p >/dev/null 2>&1; then
-    log "Command Line Tools are installed."
-    return
+  [[ "$wait_seconds" =~ ^[0-9]+$ ]] || die "MB_CLT_WAIT_SECONDS must be a non-negative integer."
+  wait_seconds=$((10#$wait_seconds))
+
+  if dev_dir="$(clt_dev_dir)"; then
+    if clt_is_usable "$dev_dir"; then
+      log "Command Line Tools are installed."
+      return
+    fi
+    die "Developer tools at $dev_dir are incomplete or unusable. Accept the Xcode license with 'sudo xcodebuild -license accept' or reset with 'sudo xcode-select --reset' (and reinstall Command Line Tools if needed)."
   fi
+
+  is_interactive || die "Command Line Tools are not installed and require an interactive macOS session. Run 'xcode-select --install' interactively."
 
   log "Requesting the Command Line Tools installer."
   xcode-select --install >/dev/null 2>&1 || true
-  [[ "$wait_seconds" =~ ^[0-9]+$ ]] || die "MB_CLT_WAIT_SECONDS must be a non-negative integer."
   log "Complete the Command Line Tools dialog; this bootstrap will continue automatically."
 
-  while ! xcode-select -p >/dev/null 2>&1; do
+  while ! clt_is_usable; do
     ((SECONDS - started_at < wait_seconds)) \
       || die "Command Line Tools were not installed within ${wait_seconds} seconds."
     sleep 5
@@ -143,27 +171,47 @@ require_clt() {
 
 download_review_and_run() (
   local name="$1" url="$2" expected_sha="$3"
-  local tmp actual_sha cleanup
-  tmp="$(mktemp "${TMPDIR:-/tmp}/mac-bootstrap.XXXXXX")"
+  local tmp actual_sha expected_sha_norm actual_sha_norm cleanup
+  tmp="$(mktemp "${TMPDIR:-/tmp}/mac-bootstrap.XXXXXX")" \
+    || die "Failed to create a temporary file for $name."
   # Capture the quoted path in the trap command now. Bash 3.2 drops function
   # locals before running an EXIT trap when die exits, as it does on macOS.
   printf -v cleanup 'rm -f -- %q' "$tmp"
   # shellcheck disable=SC2064  # Expansion now is required for Bash 3.2 cleanup.
   trap "$cleanup" EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 
   log "Downloading $name to a temporary file for verification."
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "$url" --output "$tmp" \
+  curl \
+    --fail \
+    --silent \
+    --show-error \
+    --location \
+    --proto '=https' \
+    --tlsv1.2 \
+    --connect-timeout 15 \
+    --max-time 300 \
+    --retry 3 \
+    --retry-delay 2 \
+    "$url" \
+    --output "$tmp" \
     || die "$name download failed."
 
   if [[ -n "$expected_sha" ]]; then
-    actual_sha="$(shasum -a 256 "$tmp" | awk '{print $1}')"
-    [[ "$actual_sha" == "$expected_sha" ]] || die "$name checksum mismatch."
+    actual_sha="$(shasum -a 256 "$tmp" | awk '{print $1}')" \
+      || die "Failed to compute SHA-256 checksum for $name."
+    expected_sha_norm="$(printf '%s' "$expected_sha" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    actual_sha_norm="$(printf '%s' "$actual_sha" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    [[ -n "$actual_sha_norm" && "$actual_sha_norm" == "$expected_sha_norm" ]] \
+      || die "$name checksum mismatch (expected $expected_sha_norm, actual $actual_sha_norm)."
     log "$name checksum verified."
   else
     warn "$name checksum was not pinned; review the downloaded installer source before fleet use."
   fi
 
-  /bin/bash "$tmp"
+  /bin/bash "$tmp" || die "$name failed."
 )
 
 homebrew_bin() { printf '%s\n' '/opt/homebrew/bin/brew'; }
@@ -183,6 +231,7 @@ require_sudo() {
     return
   fi
 
+  is_interactive || die "Administrator access is required; cache credentials with 'sudo -v' or run interactively."
   log "Homebrew requires administrator access; macOS may prompt for your password."
   sudo -v || die "Administrator access is required to install Homebrew."
 }
@@ -206,7 +255,7 @@ install_homebrew() {
 
   require_sudo
   NONINTERACTIVE=1 download_review_and_run \
-    "Homebrew installer" "$HOMEBREW_INSTALL_URL" "${HOMEBREW_INSTALL_SHA256:-}"
+    "Homebrew installer" "$HOMEBREW_INSTALL_URL" "${HOMEBREW_INSTALL_SHA256:-}" || return
   activate_homebrew
   [[ -x "$brew_bin" ]] || die "Homebrew installer completed but native Homebrew is not available at $brew_bin."
 }
@@ -233,7 +282,7 @@ install_codex() {
     return
   fi
   CODEX_NON_INTERACTIVE=1 download_review_and_run \
-    "Codex installer" "$CODEX_INSTALL_URL" "${CODEX_INSTALL_SHA256:-}"
+    "Codex installer" "$CODEX_INSTALL_URL" "${CODEX_INSTALL_SHA256:-}" || return
   activate_local_bin
   command_exists codex || die "Codex installer completed but codex is not available."
 }

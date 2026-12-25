@@ -45,13 +45,21 @@ teardown() { teardown_test_env; }
 }
 
 @test "an existing Command Line Tools install is reused" {
-  mock_command xcode-select '[[ "$1" == "-p" ]]'
+  local dev_dir="$TEST_ROOT/clt"
+  mkdir -p "$dev_dir/usr/bin"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/git"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/make"
+  chmod +x "$dev_dir/usr/bin/git" "$dev_dir/usr/bin/make"
+  export MB_TEST_CLT_DIR="$dev_dir"
+  system_git_bin() { printf '%s\n' "$MB_TEST_CLT_DIR/usr/bin/git"; }
+  mock_command xcode-select '[[ "$1" == "-p" ]] && printf "%s\n" "$MB_TEST_CLT_DIR"'
   run require_clt
   [ "$status" -eq 0 ]
   [[ "$output" == *"installed"* ]]
 }
 
 @test "a missing Command Line Tools install times out with a resumable error" {
+  is_interactive() { return 0; }
   mock_command xcode-select 'exit 1'
   export MB_CLT_WAIT_SECONDS=0
   run require_clt
@@ -62,14 +70,26 @@ teardown() { teardown_test_env; }
 }
 
 @test "a Command Line Tools install continues without rerunning bootstrap" {
+  is_interactive() { return 0; }
+  local dev_dir="$TEST_ROOT/clt"
   local marker="$TEST_ROOT/xcode-select-installed"
+  mkdir -p "$dev_dir/usr/bin"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/git"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/make"
+  chmod +x "$dev_dir/usr/bin/git" "$dev_dir/usr/bin/make"
+  export MB_TEST_CLT_DIR="$dev_dir"
   export MB_TEST_CLT_MARKER="$marker"
+  system_git_bin() { printf '%s\n' "$MB_TEST_CLT_DIR/usr/bin/git"; }
   mock_command xcode-select '
     if [[ "$1" == "--install" ]]; then
       touch "$MB_TEST_CLT_MARKER"
       exit 0
     fi
-    [[ "$1" == "-p" && -f "$MB_TEST_CLT_MARKER" ]]
+    if [[ "$1" == "-p" && -f "$MB_TEST_CLT_MARKER" ]]; then
+      printf "%s\n" "$MB_TEST_CLT_DIR"
+      exit 0
+    fi
+    exit 1
   '
   run require_clt
   [ "$status" -eq 0 ]
@@ -130,6 +150,7 @@ teardown() { teardown_test_env; }
 }
 
 @test "administrator access is requested before a noninteractive install" {
+  is_interactive() { return 0; }
   mock_command sudo '
     if [[ "$*" == "-n -v" ]]; then exit 1; fi
     [[ "$*" == "-v" ]]
@@ -140,6 +161,7 @@ teardown() { teardown_test_env; }
 }
 
 @test "missing administrator access stops with a clear error" {
+  is_interactive() { return 0; }
   mock_command sudo 'exit 1'
   run require_sudo
   [ "$status" -ne 0 ]
@@ -231,7 +253,9 @@ teardown() { teardown_test_env; }
 @test "download cleanup removes the temporary file after installer failure" {
   mock_command curl 'printf "exit 42\n" > "${@: -1}"'
   run download_review_and_run test-installer https://example.invalid/install.sh ""
-  [ "$status" -eq 42 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"test-installer failed"* ]]
+  [[ "$output" == *"Re-run"* ]]
   [ -z "$(find "$TMPDIR" -type f -name 'mac-bootstrap.*' -print -quit)" ]
 }
 
