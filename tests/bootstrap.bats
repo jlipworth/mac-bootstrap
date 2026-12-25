@@ -71,24 +71,31 @@ teardown() { teardown_test_env; }
 }
 
 @test "fresh-host command paths are persisted idempotently for Zsh" {
+  unset ZDOTDIR
   local profile="$HOME/.zprofile"
-  export MB_ZPROFILE="$profile"
 
   run persist_shell_path
   [ "$status" -eq 0 ]
   run persist_shell_path
   [ "$status" -eq 0 ]
 
-  [ "$(grep -Fxc 'eval "$(/opt/homebrew/bin/brew shellenv)"' "$profile")" -eq 1 ]
-  [ "$(grep -Fxc 'export PATH="$HOME/.local/bin:$PATH"' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- '# Added by mac-bootstrap for fresh-host command availability.' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- '[[ -x /opt/homebrew/bin/brew ]] && eval "$(/opt/homebrew/bin/brew shellenv zsh)"' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- 'export PATH="$HOME/.local/bin:$PATH"' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- 'typeset -U path PATH' "$profile")" -eq 1 ]
 }
 
 @test "a clean Zsh login must resolve all bootstrap commands" {
+  unset ZDOTDIR
+  export MB_TEST_LEAKED_ENV=should-not-leak
   mock_command zsh '
-    [[ "$1" == "-lic" ]]
+    [[ "$1" == "-lc" ]]
     [[ "$2" == *"command -v brew"* ]]
     [[ "$2" == *"command -v gh"* ]]
     [[ "$2" == *"command -v codex"* ]]
+    [[ "$PATH" == "/usr/bin:/bin:/usr/sbin:/sbin" ]]
+    [[ -z "${MB_TEST_LEAKED_ENV:-}" ]]
+    [[ -z "${ZDOTDIR+x}" ]]
   '
   export MB_ZSH_BINARY="$MOCK_BIN/zsh"
   run verify_login_shell_path

@@ -74,12 +74,15 @@ download_review_and_run() (
   /bin/bash "$tmp"
 )
 
+homebrew_bin() { printf '%s\n' '/opt/homebrew/bin/brew'; }
+intel_homebrew_bin() { printf '%s\n' '/usr/local/bin/brew'; }
+
 activate_homebrew() {
-  if command_exists brew; then
-    return
-  fi
-  if [[ -x /opt/homebrew/bin/brew ]]; then
-    eval "$(/opt/homebrew/bin/brew shellenv)"
+  local brew_bin shellenv
+  brew_bin="$(homebrew_bin)"
+  if [[ -x "$brew_bin" ]]; then
+    shellenv="$("$brew_bin" shellenv bash)"
+    eval "$shellenv"
   fi
 }
 
@@ -93,16 +96,27 @@ require_sudo() {
 }
 
 install_homebrew() {
+  local brew_bin intel_brew_bin
+  brew_bin="$(homebrew_bin)"
+  intel_brew_bin="$(intel_homebrew_bin)"
+
   activate_homebrew
-  if command_exists brew; then
+  if [[ -x "$brew_bin" ]]; then
     log "Homebrew is installed."
     return
   fi
+
+  if [[ -x "$intel_brew_bin" ]]; then
+    warn "Intel Homebrew was detected at $intel_brew_bin; installing native Apple-silicon Homebrew at /opt/homebrew and leaving it untouched."
+  elif command_exists brew; then
+    warn "Non-native Homebrew was detected at $(command -v brew); installing native Apple-silicon Homebrew at /opt/homebrew and leaving it untouched."
+  fi
+
   require_sudo
   NONINTERACTIVE=1 download_review_and_run \
     "Homebrew installer" "$HOMEBREW_INSTALL_URL" "${HOMEBREW_INSTALL_SHA256:-}"
   activate_homebrew
-  command_exists brew || die "Homebrew installer completed but brew is not available."
+  [[ -x "$brew_bin" ]] || die "Homebrew installer completed but native Homebrew is not available at $brew_bin."
 }
 
 install_gh() {
@@ -114,44 +128,86 @@ install_gh() {
   command_exists gh || die "GitHub CLI installation did not produce a gh command."
 }
 
+activate_local_bin() {
+  if [[ -d "$HOME/.local/bin" && ":${PATH:-}:" != *":$HOME/.local/bin:"* ]]; then
+    export PATH="$HOME/.local/bin${PATH:+:$PATH}"
+  fi
+}
+
 install_codex() {
+  activate_local_bin
   if command_exists codex; then
     log "Codex CLI is installed."
     return
   fi
   CODEX_NON_INTERACTIVE=1 download_review_and_run \
     "Codex installer" "$CODEX_INSTALL_URL" "${CODEX_INSTALL_SHA256:-}"
-  export PATH="$HOME/.local/bin:$PATH"
+  activate_local_bin
   command_exists codex || die "Codex installer completed but codex is not available."
+}
+
+profile_path() {
+  printf '%s\n' "${ZDOTDIR:-$HOME}/.zprofile"
 }
 
 ensure_profile_line() {
   local profile="$1" line="$2"
-  mkdir -p "$(dirname "$profile")"
-  touch "$profile"
-  grep -Fqx "$line" "$profile" 2>/dev/null || printf '%s\n' "$line" >>"$profile"
+  if grep -Fqx -- "$line" "$profile" 2>/dev/null; then
+    return
+  fi
+  if [[ -s "$profile" && -n "$(tail -c 1 "$profile")" ]]; then
+    printf '\n' >>"$profile"
+  fi
+  printf '%s\n' "$line" >>"$profile"
 }
 
 persist_shell_path() {
-  local profile="${MB_ZPROFILE:-$HOME/.zprofile}"
+  local profile
+  profile="$(profile_path)"
+
+  mkdir -p "$(dirname "$profile")"
+  touch "$profile"
 
   ensure_profile_line "$profile" '# Added by mac-bootstrap for fresh-host command availability.'
   # These expressions must remain literal so the login shell evaluates them.
-  # shellcheck disable=SC2016
-  ensure_profile_line "$profile" 'eval "$(/opt/homebrew/bin/brew shellenv)"'
+  if ! grep -Eq -- '^[^#]*/opt/homebrew/bin/brew shellenv([[:space:]]|[)"'\'']|$)' "$profile"; then
+    # shellcheck disable=SC2016
+    ensure_profile_line "$profile" '[[ -x /opt/homebrew/bin/brew ]] && eval "$(/opt/homebrew/bin/brew shellenv zsh)"'
+  fi
   # shellcheck disable=SC2016
   ensure_profile_line "$profile" 'export PATH="$HOME/.local/bin:$PATH"'
+  ensure_profile_line "$profile" 'typeset -U path PATH'
 
   log "Persisted Homebrew and user-local commands in $profile."
 }
 
 verify_login_shell_path() {
   local zsh_binary="${MB_ZSH_BINARY:-/bin/zsh}"
+  local profile check_cmd
+  profile="$(profile_path)"
+  check_cmd='command -v brew >/dev/null && command -v gh >/dev/null && command -v codex >/dev/null'
 
   [[ -x "$zsh_binary" ]] || die "The macOS Zsh executable is missing: $zsh_binary"
-  HOME="$HOME" "$zsh_binary" -lic \
-    'command -v brew >/dev/null && command -v gh >/dev/null && command -v codex >/dev/null' \
-    || die "A clean Zsh login shell cannot resolve brew, gh, and codex."
+
+  if [[ -n "${ZDOTDIR:-}" ]]; then
+    env -i \
+      HOME="$HOME" \
+      USER="${USER:-}" \
+      LOGNAME="${LOGNAME:-}" \
+      ZDOTDIR="$ZDOTDIR" \
+      PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+      "$zsh_binary" -lc "$check_cmd" </dev/null \
+      || die "A clean Zsh login shell cannot resolve brew, gh, and codex; check $profile."
+  else
+    env -i \
+      HOME="$HOME" \
+      USER="${USER:-}" \
+      LOGNAME="${LOGNAME:-}" \
+      PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+      "$zsh_binary" -lc "$check_cmd" </dev/null \
+      || die "A clean Zsh login shell cannot resolve brew, gh, and codex; check $profile."
+  fi
+
   log "A clean Zsh login shell resolves brew, gh, and codex."
 }
 
