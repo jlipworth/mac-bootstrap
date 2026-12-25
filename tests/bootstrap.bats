@@ -198,7 +198,7 @@ teardown() { teardown_test_env; }
 
 @test "existing GitHub authentication repairs the Git credential helper" {
   mock_command gh '
-    if [[ "$*" == "auth status --hostname github.com" ]]; then exit 0; fi
+    if [[ "$*" == "auth status --hostname github.com --active" ]]; then exit 0; fi
     printf "gh args=%s\n" "$*"
   '
   run authenticate_gh

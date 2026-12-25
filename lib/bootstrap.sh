@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-readonly MAC_SETUP_REMOTE="https://github.com/jlipworth/mac-setup.git"
+readonly MAC_SETUP_REPO="jlipworth/mac-setup"
+readonly MAC_SETUP_REMOTE="https://github.com/${MAC_SETUP_REPO}.git"
 readonly HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
 readonly CODEX_INSTALL_URL="https://chatgpt.com/codex/install.sh"
 
@@ -221,8 +222,10 @@ activate_homebrew() {
   local brew_bin shellenv
   brew_bin="$(homebrew_bin)"
   if [[ -x "$brew_bin" ]]; then
-    shellenv="$("$brew_bin" shellenv bash)"
-    eval "$shellenv"
+    shellenv="$("$brew_bin" shellenv bash)" \
+      || die "Failed to load Homebrew shell environment from $brew_bin."
+    eval "$shellenv" \
+      || die "Failed to apply Homebrew shell environment from $brew_bin."
   fi
 }
 
@@ -265,7 +268,8 @@ install_gh() {
     log "GitHub CLI is installed."
     return
   fi
-  brew install gh
+  HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 brew install gh \
+    || die "Failed to install GitHub CLI with Homebrew."
   command_exists gh || die "GitHub CLI installation did not produce a gh command."
 }
 
@@ -297,17 +301,17 @@ ensure_profile_line() {
     return
   fi
   if [[ -s "$profile" && -n "$(tail -c 1 "$profile")" ]]; then
-    printf '\n' >>"$profile"
+    printf '\n' >>"$profile" || die "Failed to update $profile."
   fi
-  printf '%s\n' "$line" >>"$profile"
+  printf '%s\n' "$line" >>"$profile" || die "Failed to update $profile."
 }
 
 persist_shell_path() {
   local profile
   profile="$(profile_path)"
 
-  mkdir -p "$(dirname "$profile")"
-  touch "$profile"
+  mkdir -p "$(dirname -- "$profile")" || die "Failed to create profile directory for $profile."
+  touch "$profile" || die "Failed to create or update $profile."
 
   ensure_profile_line "$profile" '# Added by mac-bootstrap for fresh-host command availability.'
   # These expressions must remain literal so the login shell evaluates them.
@@ -361,7 +365,8 @@ login_gh() {
     --hostname github.com \
     --git-protocol https \
     --web \
-    --clipboard
+    --clipboard \
+    || die "GitHub CLI login failed."
   configure_gh_git
 }
 
@@ -371,14 +376,15 @@ configure_gh_git() {
 }
 
 authenticate_gh() {
-  if gh auth status --hostname github.com >/dev/null 2>&1; then
+  if gh auth status --hostname github.com --active >/dev/null 2>&1; then
     configure_gh_git
     log "GitHub CLI is authenticated."
     return
   fi
   is_interactive || die "GitHub authentication requires an interactive terminal. Run: GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web --clipboard"
   login_gh
-  gh auth status --hostname github.com >/dev/null 2>&1 || die "GitHub authentication was not completed."
+  gh auth status --hostname github.com --active >/dev/null 2>&1 \
+    || die "GitHub authentication was not completed (if an older gh is installed, run 'brew upgrade gh' and retry)."
 }
 
 authenticate_codex() {
@@ -387,13 +393,28 @@ authenticate_codex() {
     return
   fi
   is_interactive || die "Codex authentication requires an interactive terminal. Run: codex login"
-  codex login
+  codex login || die "Codex CLI login failed."
   codex login status >/dev/null 2>&1 || die "Codex authentication was not completed."
 }
 
 normalized_git_url() {
   local url="$1"
   printf '%s\n' "${url%.git}"
+}
+
+is_expected_mac_setup_remote() {
+  local actual
+  actual="$(normalized_git_url "$1")"
+  case "$actual" in
+    "https://github.com/${MAC_SETUP_REPO}" | \
+      "git@github.com:${MAC_SETUP_REPO}" | \
+      "ssh://git@github.com/${MAC_SETUP_REPO}")
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 checkout_mac_setup() {
@@ -403,24 +424,28 @@ checkout_mac_setup() {
   local expected_branch="${MAC_SETUP_BRANCH:-main}"
   local actual_remote actual_branch
 
-  mkdir -p "$projects_dir"
-  if [[ ! -e "$checkout" ]]; then
-    gh repo clone jlipworth/mac-setup "$checkout" -- --branch "$expected_branch"
-  elif [[ ! -d "$checkout/.git" ]]; then
+  mkdir -p "$projects_dir" || die "Failed to create projects directory: $projects_dir"
+  if [[ -L "$checkout" && ! -e "$checkout" ]]; then
+    die "$checkout is a broken symlink; remove or repair it and resume."
+  elif [[ ! -e "$checkout" ]]; then
+    gh repo clone "$MAC_SETUP_REMOTE" "$checkout" -- --branch "$expected_branch" \
+      || die "Failed to clone $MAC_SETUP_REPO into $checkout."
+  elif [[ ! -e "$checkout/.git" ]]; then
     die "$checkout exists but is not a Git checkout; move it aside and resume."
   fi
 
   actual_remote="$(git -C "$checkout" remote get-url origin 2>/dev/null || true)"
-  [[ "$(normalized_git_url "$actual_remote")" == "$(normalized_git_url "$MAC_SETUP_REMOTE")" ]] \
+  is_expected_mac_setup_remote "$actual_remote" \
     || die "$checkout has unexpected origin: ${actual_remote:-<missing>}"
 
-  actual_branch="$(git -C "$checkout" branch --show-current)"
+  actual_branch="$(git -C "$checkout" branch --show-current)" \
+    || die "Failed to inspect the current Git branch in $checkout."
   [[ "$actual_branch" == "$expected_branch" ]] \
     || die "$checkout is on branch ${actual_branch:-<detached>}; expected $expected_branch."
 
-  make -C "$checkout" doctor-bootstrap
+  make -C "$checkout" doctor-bootstrap \
+    || die "Bootstrap doctor checks failed in $checkout."
   MAC_SETUP_CHECKOUT="$checkout"
-  export MAC_SETUP_CHECKOUT
 }
 
 print_handoff() {
