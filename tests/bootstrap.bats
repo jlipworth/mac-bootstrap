@@ -6,20 +6,39 @@ setup() { setup_test_env; }
 teardown() { teardown_test_env; }
 
 @test "accepts macOS on Apple silicon" {
-  export MB_TEST_OS=Darwin MB_TEST_ARCH=arm64
+  mock_command uname '
+    case "${1:-}" in
+      -s) printf "Darwin\n" ;;
+      -m) printf "arm64\n" ;;
+      *) printf "Darwin\n" ;;
+    esac
+  '
   run validate_platform
   [ "$status" -eq 0 ]
 }
 
 @test "rejects the wrong OS" {
-  export MB_TEST_OS=Linux MB_TEST_ARCH=arm64
+  mock_command uname '
+    case "${1:-}" in
+      -s) printf "Linux\n" ;;
+      -m) printf "arm64\n" ;;
+      *) printf "Linux\n" ;;
+    esac
+  '
   run validate_platform
   [ "$status" -ne 0 ]
   [[ "$output" == *"macOS only"* ]]
 }
 
 @test "rejects Intel architecture" {
-  export MB_TEST_OS=Darwin MB_TEST_ARCH=x86_64
+  mock_command uname '
+    case "${1:-}" in
+      -s) printf "Darwin\n" ;;
+      -m) printf "x86_64\n" ;;
+      *) printf "Darwin\n" ;;
+    esac
+  '
+  mock_command sysctl 'printf "0\n"'
   run validate_platform
   [ "$status" -ne 0 ]
   [[ "$output" == *"Apple silicon"* ]]

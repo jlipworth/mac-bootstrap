@@ -76,6 +76,26 @@ Without a supplied digest, the bootstrap emits a prominent warning. HTTPS is
 still required and installers are downloaded to temporary files rather than
 piped into a shell.
 
+### Options and environment variables
+
+Run `./bootstrap.sh --help` (or `-h`) to display usage and supported
+environment variables without modifying the host. Unknown arguments fail
+immediately.
+
+Supported operational environment variables:
+
+- `MB_NONINTERACTIVE=1`: Fail fast instead of prompting for `sudo`, waiting for
+  the Command Line Tools dialog, or starting interactive logins.
+- `MB_CLT_WAIT_SECONDS`: Seconds to wait for Command Line Tools installation to
+  finish (non-negative integer, default: `3600`).
+- `MB_PROJECTS_DIR`: Parent directory for the `mac-setup` checkout (default:
+  `$HOME/Projects`). Relative paths are resolved to absolute paths for resume
+  and handoff output.
+- `MAC_SETUP_BRANCH`: Expected branch for the `mac-setup` checkout (default:
+  `main`).
+- `HOMEBREW_INSTALL_SHA256` / `CODEX_INSTALL_SHA256`: Optional SHA-256 digests
+  for verifying the downloaded Homebrew and Codex installers.
+
 ## Authentication and handoff
 
 The bootstrap never accepts credentials as command-line arguments or from a

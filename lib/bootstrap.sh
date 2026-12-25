@@ -18,12 +18,104 @@ is_interactive() {
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
-platform_os() { printf '%s\n' "${MB_TEST_OS:-$(uname -s)}"; }
-platform_arch() { printf '%s\n' "${MB_TEST_ARCH:-$(uname -m)}"; }
+platform_os() { uname -s; }
+platform_arch() { uname -m; }
+
+is_rosetta() {
+  local translated=""
+  if command_exists sysctl; then
+    translated="$(sysctl -in sysctl.proc_translated 2>/dev/null || true)"
+  elif [[ -x /usr/sbin/sysctl ]]; then
+    translated="$(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || true)"
+  fi
+  [[ "$translated" == "1" ]]
+}
+
+resolve_bootstrap_path() {
+  local path="$1"
+  local dir base resolved_dir
+  if [[ -f "$path" ]]; then
+    dir="$(dirname -- "$path")"
+    base="$(basename -- "$path")"
+    if resolved_dir="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd)"; then
+      if [[ "$resolved_dir" == "/" ]]; then
+        printf '/%s\n' "$base"
+      else
+        printf '%s/%s\n' "$resolved_dir" "$base"
+      fi
+      return 0
+    fi
+  fi
+  printf '%s\n' "$path"
+}
+
+resolve_dir_path() {
+  local path="$1"
+  local dir base suffix=""
+
+  if [[ -z "$path" ]]; then
+    printf '\n'
+    return 0
+  fi
+
+  while [[ "$path" == */ && "$path" != "/" ]]; do
+    path="${path%/}"
+  done
+
+  if [[ -d "$path" ]]; then
+    if dir="$(CDPATH='' cd -- "$path" 2>/dev/null && pwd)"; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  fi
+
+  if [[ "$path" == /* ]]; then
+    printf '%s\n' "$path"
+    return 0
+  fi
+
+  dir="$path"
+  while [[ ! -d "$dir" ]]; do
+    base="$(basename -- "$dir")"
+    dir="$(dirname -- "$dir")"
+    if [[ -n "$suffix" ]]; then
+      suffix="$base/$suffix"
+    else
+      suffix="$base"
+    fi
+    if [[ "$dir" == "/" || "$dir" == "." ]]; then
+      break
+    fi
+  done
+
+  if dir="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd)"; then
+    if [[ -z "$suffix" ]]; then
+      printf '%s\n' "$dir"
+    elif [[ "$dir" == "/" ]]; then
+      printf '/%s\n' "$suffix"
+    else
+      printf '%s/%s\n' "$dir" "$suffix"
+    fi
+    return 0
+  fi
+
+  printf '%s\n' "$path"
+}
 
 validate_platform() {
-  [[ "$(platform_os)" == Darwin ]] || die "This bootstrap supports macOS only."
-  [[ "$(platform_arch)" == arm64 ]] || die "This bootstrap supports Apple silicon (arm64) only."
+  local os arch bootstrap_cmd
+  os="$(platform_os)" || die "Failed to determine operating system."
+  arch="$(platform_arch)" || die "Failed to determine CPU architecture."
+
+  [[ "$os" == Darwin ]] || die "This bootstrap supports macOS only."
+  if [[ "$arch" == arm64 ]]; then
+    return
+  fi
+  if [[ "$arch" == x86_64 ]] && is_rosetta; then
+    printf -v bootstrap_cmd '%q' "${MB_BOOTSTRAP_PATH:-./bootstrap.sh}"
+    die "This shell is running under Rosetta 2; native Apple silicon (arm64) execution is required. Re-run with 'arch -arm64 ${bootstrap_cmd}' or disable \"Open using Rosetta\" for your terminal app."
+  fi
+  die "This bootstrap supports Apple silicon (arm64) only."
 }
 
 require_clt() {
@@ -256,8 +348,9 @@ normalized_git_url() {
 }
 
 checkout_mac_setup() {
-  local projects_dir="${MB_PROJECTS_DIR:-$HOME/Projects}"
-  local checkout="$projects_dir/mac-setup"
+  local projects_dir checkout
+  projects_dir="$(resolve_dir_path "${MB_PROJECTS_DIR:-$HOME/Projects}")"
+  checkout="$projects_dir/mac-setup"
   local expected_branch="${MAC_SETUP_BRANCH:-main}"
   local actual_remote actual_branch
 
@@ -282,7 +375,14 @@ checkout_mac_setup() {
 }
 
 print_handoff() {
-  local checkout="${MAC_SETUP_CHECKOUT:-${MB_PROJECTS_DIR:-$HOME/Projects}/mac-setup}"
+  local checkout projects_dir bootstrap_path
+  if [[ -n "${MAC_SETUP_CHECKOUT:-}" ]]; then
+    checkout="$(resolve_dir_path "$MAC_SETUP_CHECKOUT")"
+  else
+    projects_dir="$(resolve_dir_path "${MB_PROJECTS_DIR:-$HOME/Projects}")"
+    checkout="$projects_dir/mac-setup"
+  fi
+  bootstrap_path="$(resolve_bootstrap_path "${MB_BOOTSTRAP_PATH:-./bootstrap.sh}")"
   cat <<EOF
 
 Public bootstrap is complete.
@@ -301,7 +401,26 @@ It is the Migration Assistant path, not the erased-host workflow.
 
 Optional re-check:       make doctor-bootstrap
 Desktop Codex handoff:   codex app
-Bootstrap resume:        $(printf '%q' "${MB_BOOTSTRAP_PATH:-./bootstrap.sh}")
+Bootstrap resume:        $(printf '%q' "$bootstrap_path")
+EOF
+}
+
+print_usage() {
+  cat <<'EOF'
+Usage: bootstrap.sh [-h|--help]
+
+Minimal, resumable bootstrap for a newly erased Apple-silicon Mac.
+
+Options:
+  -h, --help    Show this help message and exit.
+
+Environment variables:
+  MB_NONINTERACTIVE        Set to 1 to fail fast instead of prompting or waiting.
+  MB_CLT_WAIT_SECONDS      Seconds to wait for Command Line Tools (default: 3600).
+  MB_PROJECTS_DIR          Parent directory for mac-setup (default: $HOME/Projects).
+  MAC_SETUP_BRANCH         Expected branch for mac-setup (default: main).
+  HOMEBREW_INSTALL_SHA256  Optional SHA-256 digest to pin the Homebrew installer.
+  CODEX_INSTALL_SHA256     Optional SHA-256 digest to pin the Codex installer.
 EOF
 }
 
@@ -313,8 +432,32 @@ run_step() {
 }
 
 bootstrap_main() {
-  MB_BOOTSTRAP_PATH="${MB_BOOTSTRAP_PATH:-$0}"
+  if (($# > 0)); then
+    case "$1" in
+      -h | --help)
+        if (($# > 1)); then
+          shift
+          MB_BOOTSTRAP_PATH="$(resolve_bootstrap_path "${MB_BOOTSTRAP_PATH:-$0}")"
+          export MB_BOOTSTRAP_PATH
+          die "Unknown argument: $1"
+        fi
+        print_usage
+        return 0
+        ;;
+      *)
+        MB_BOOTSTRAP_PATH="$(resolve_bootstrap_path "${MB_BOOTSTRAP_PATH:-$0}")"
+        export MB_BOOTSTRAP_PATH
+        die "Unknown argument: $1"
+        ;;
+    esac
+  fi
+
+  MB_BOOTSTRAP_PATH="$(resolve_bootstrap_path "${MB_BOOTSTRAP_PATH:-$0}")"
   export MB_BOOTSTRAP_PATH
+  if [[ -n "${MB_PROJECTS_DIR:-}" ]]; then
+    MB_PROJECTS_DIR="$(resolve_dir_path "$MB_PROJECTS_DIR")"
+    export MB_PROJECTS_DIR
+  fi
   run_step platform validate_platform
   run_step command-line-tools require_clt
   run_step homebrew install_homebrew
