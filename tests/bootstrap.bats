@@ -6,33 +6,60 @@ setup() { setup_test_env; }
 teardown() { teardown_test_env; }
 
 @test "accepts macOS on Apple silicon" {
-  export MB_TEST_OS=Darwin MB_TEST_ARCH=arm64
+  mock_command uname '
+    case "${1:-}" in
+      -s) printf "Darwin\n" ;;
+      -m) printf "arm64\n" ;;
+      *) printf "Darwin\n" ;;
+    esac
+  '
   run validate_platform
   [ "$status" -eq 0 ]
 }
 
 @test "rejects the wrong OS" {
-  export MB_TEST_OS=Linux MB_TEST_ARCH=arm64
+  mock_command uname '
+    case "${1:-}" in
+      -s) printf "Linux\n" ;;
+      -m) printf "arm64\n" ;;
+      *) printf "Linux\n" ;;
+    esac
+  '
   run validate_platform
   [ "$status" -ne 0 ]
   [[ "$output" == *"macOS only"* ]]
 }
 
 @test "rejects Intel architecture" {
-  export MB_TEST_OS=Darwin MB_TEST_ARCH=x86_64
+  mock_command uname '
+    case "${1:-}" in
+      -s) printf "Darwin\n" ;;
+      -m) printf "x86_64\n" ;;
+      *) printf "Darwin\n" ;;
+    esac
+  '
+  mock_command sysctl 'printf "0\n"'
   run validate_platform
   [ "$status" -ne 0 ]
   [[ "$output" == *"Apple silicon"* ]]
 }
 
 @test "an existing Command Line Tools install is reused" {
-  mock_command xcode-select '[[ "$1" == "-p" ]]'
+  local dev_dir="$TEST_ROOT/clt"
+  mkdir -p "$dev_dir/usr/bin"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/git"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/make"
+  chmod +x "$dev_dir/usr/bin/git" "$dev_dir/usr/bin/make"
+  export MB_TEST_CLT_DIR="$dev_dir"
+  system_git_bin() { printf '%s\n' "$MB_TEST_CLT_DIR/usr/bin/git"; }
+  mock_command xcode-select '[[ "$1" == "-p" ]] && printf "%s\n" "$MB_TEST_CLT_DIR"'
   run require_clt
   [ "$status" -eq 0 ]
   [[ "$output" == *"installed"* ]]
 }
 
 @test "a missing Command Line Tools install times out with a resumable error" {
+  is_interactive() { return 0; }
   mock_command xcode-select 'exit 1'
   export MB_CLT_WAIT_SECONDS=0
   run require_clt
@@ -43,14 +70,26 @@ teardown() { teardown_test_env; }
 }
 
 @test "a Command Line Tools install continues without rerunning bootstrap" {
+  is_interactive() { return 0; }
+  local dev_dir="$TEST_ROOT/clt"
   local marker="$TEST_ROOT/xcode-select-installed"
+  mkdir -p "$dev_dir/usr/bin"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/git"
+  printf '#!/bin/bash\nexit 0\n' >"$dev_dir/usr/bin/make"
+  chmod +x "$dev_dir/usr/bin/git" "$dev_dir/usr/bin/make"
+  export MB_TEST_CLT_DIR="$dev_dir"
   export MB_TEST_CLT_MARKER="$marker"
+  system_git_bin() { printf '%s\n' "$MB_TEST_CLT_DIR/usr/bin/git"; }
   mock_command xcode-select '
     if [[ "$1" == "--install" ]]; then
       touch "$MB_TEST_CLT_MARKER"
       exit 0
     fi
-    [[ "$1" == "-p" && -f "$MB_TEST_CLT_MARKER" ]]
+    if [[ "$1" == "-p" && -f "$MB_TEST_CLT_MARKER" ]]; then
+      printf "%s\n" "$MB_TEST_CLT_DIR"
+      exit 0
+    fi
+    exit 1
   '
   run require_clt
   [ "$status" -eq 0 ]
@@ -59,7 +98,8 @@ teardown() { teardown_test_env; }
 }
 
 @test "existing Homebrew, gh, and Codex commands are reused" {
-  mock_command brew 'exit 0'
+  mock_command brew '[[ "$1" == "shellenv" && "$2" == "bash" ]] && printf "export PATH=\"%s:\$PATH\"\n" "$MOCK_BIN"'
+  homebrew_bin() { printf '%s\n' "$MOCK_BIN/brew"; }
   mock_command gh 'exit 0'
   mock_command codex 'exit 0'
   run install_homebrew
@@ -71,24 +111,31 @@ teardown() { teardown_test_env; }
 }
 
 @test "fresh-host command paths are persisted idempotently for Zsh" {
+  unset ZDOTDIR
   local profile="$HOME/.zprofile"
-  export MB_ZPROFILE="$profile"
 
   run persist_shell_path
   [ "$status" -eq 0 ]
   run persist_shell_path
   [ "$status" -eq 0 ]
 
-  [ "$(grep -Fxc 'eval "$(/opt/homebrew/bin/brew shellenv)"' "$profile")" -eq 1 ]
-  [ "$(grep -Fxc 'export PATH="$HOME/.local/bin:$PATH"' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- '# Added by mac-bootstrap for fresh-host command availability.' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- '[[ -x /opt/homebrew/bin/brew ]] && eval "$(/opt/homebrew/bin/brew shellenv zsh)"' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- 'export PATH="$HOME/.local/bin:$PATH"' "$profile")" -eq 1 ]
+  [ "$(grep -Fxc -- 'typeset -U path PATH' "$profile")" -eq 1 ]
 }
 
 @test "a clean Zsh login must resolve all bootstrap commands" {
+  unset ZDOTDIR
+  export MB_TEST_LEAKED_ENV=should-not-leak
   mock_command zsh '
-    [[ "$1" == "-lic" ]]
+    [[ "$1" == "-lc" ]]
     [[ "$2" == *"command -v brew"* ]]
     [[ "$2" == *"command -v gh"* ]]
     [[ "$2" == *"command -v codex"* ]]
+    [[ "$PATH" == "/usr/bin:/bin:/usr/sbin:/sbin" ]]
+    [[ -z "${MB_TEST_LEAKED_ENV:-}" ]]
+    [[ -z "${ZDOTDIR+x}" ]]
   '
   export MB_ZSH_BINARY="$MOCK_BIN/zsh"
   run verify_login_shell_path
@@ -104,6 +151,7 @@ teardown() { teardown_test_env; }
 }
 
 @test "administrator access is requested before a noninteractive install" {
+  is_interactive() { return 0; }
   mock_command sudo '
     if [[ "$*" == "-n -v" ]]; then exit 1; fi
     [[ "$*" == "-v" ]]
@@ -114,6 +162,7 @@ teardown() { teardown_test_env; }
 }
 
 @test "missing administrator access stops with a clear error" {
+  is_interactive() { return 0; }
   mock_command sudo 'exit 1'
   run require_sudo
   [ "$status" -ne 0 ]
@@ -150,7 +199,7 @@ teardown() { teardown_test_env; }
 
 @test "existing GitHub authentication repairs the Git credential helper" {
   mock_command gh '
-    if [[ "$*" == "auth status --hostname github.com" ]]; then exit 0; fi
+    if [[ "$*" == "auth status --hostname github.com --active" ]]; then exit 0; fi
     printf "gh args=%s\n" "$*"
   '
   run authenticate_gh
@@ -166,8 +215,6 @@ teardown() { teardown_test_env; }
 }
 
 @test "download refuses a checksum mismatch before execution" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "echo should-not-run" > "${@: -1}"'
   # Exercise the macOS system Bash explicitly; its 3.2 EXIT-trap scoping
   # differs from newer Homebrew Bash releases.
@@ -182,10 +229,8 @@ teardown() { teardown_test_env; }
 }
 
 @test "download cleanup does not leak a RETURN trap into its caller" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "exit 0\n" > "${@: -1}"'
-  run bash -u -c '
+  run /bin/bash -u -c '
     source "$1"
     download_review_and_run test-installer https://example.invalid/install.sh ""
     later_function() { :; }
@@ -197,8 +242,6 @@ teardown() { teardown_test_env; }
 }
 
 @test "download cleanup removes the temporary file after curl failure" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "partial" > "${@: -1}"; exit 22'
   run /bin/bash -u -c '
     source "$1"
@@ -209,11 +252,11 @@ teardown() { teardown_test_env; }
 }
 
 @test "download cleanup removes the temporary file after installer failure" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
   mock_command curl 'printf "exit 42\n" > "${@: -1}"'
   run download_review_and_run test-installer https://example.invalid/install.sh ""
-  [ "$status" -eq 42 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"test-installer failed"* ]]
+  [[ "$output" == *"Re-run"* ]]
   [ -z "$(find "$TMPDIR" -type f -name 'mac-bootstrap.*' -print -quit)" ]
 }
 
@@ -242,7 +285,7 @@ teardown() { teardown_test_env; }
   mkdir -p "$checkout"
   git -C "$checkout" init -q -b main
   git -C "$checkout" remote add origin "$MAC_SETUP_REMOTE"
-  printf 'doctor-bootstrap:\n\t@echo doctor-ok\n' > "$checkout/Makefile"
+  printf 'doctor-bootstrap:\n\t@echo doctor-ok\n' >"$checkout/Makefile"
   run checkout_mac_setup
   [ "$status" -eq 0 ]
   [[ "$output" == *"doctor-ok"* ]]

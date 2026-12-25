@@ -16,8 +16,8 @@ storage. The only private resource named here is the intended
 ## What it does
 
 1. Requires macOS on Apple silicon.
-2. Verifies Command Line Tools, or opens Apple's installer and asks you to
-   re-run after it completes.
+2. Verifies Command Line Tools, or opens Apple's installer and waits for it to
+   finish before continuing automatically.
 3. Installs Homebrew from a downloaded temporary installer.
 4. Installs GitHub CLI and the official standalone Codex CLI.
 5. Persists Homebrew and `~/.local/bin` in the normal Zsh login environment and
@@ -75,6 +75,26 @@ export CODEX_INSTALL_SHA256='<reviewed sha256>'
 Without a supplied digest, the bootstrap emits a prominent warning. HTTPS is
 still required and installers are downloaded to temporary files rather than
 piped into a shell.
+
+### Options and environment variables
+
+Run `./bootstrap.sh --help` (or `-h`) to display usage and supported
+environment variables without modifying the host. Unknown arguments fail
+immediately.
+
+Supported operational environment variables:
+
+- `MB_NONINTERACTIVE=1`: Fail fast instead of prompting for `sudo`, waiting for
+  the Command Line Tools dialog, or starting interactive logins.
+- `MB_CLT_WAIT_SECONDS`: Seconds to wait for Command Line Tools installation to
+  finish (non-negative integer, default: `3600`).
+- `MB_PROJECTS_DIR`: Parent directory for the `mac-setup` checkout (default:
+  `$HOME/Projects`). Relative paths are resolved to absolute paths for resume
+  and handoff output.
+- `MAC_SETUP_BRANCH`: Expected branch for the `mac-setup` checkout (default:
+  `main`).
+- `HOMEBREW_INSTALL_SHA256` / `CODEX_INSTALL_SHA256`: Optional SHA-256 digests
+  for verifying the downloaded Homebrew and Codex installers.
 
 ## Authentication and handoff
 
