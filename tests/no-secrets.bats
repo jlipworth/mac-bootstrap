@@ -7,6 +7,8 @@ setup() {
   MOCK_BIN="$TEST_ROOT/bin"
   mkdir -p "$REPO_DIR" "$MOCK_BIN"
 
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+    GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
   export GIT_CONFIG_GLOBAL=/dev/null
   export GIT_CONFIG_NOSYSTEM=1
 
@@ -80,7 +82,9 @@ run_scanner() {
     "sk""-svcacct-""1234567890abcdef1234" \
     "sk""-admin-""1234567890abcdef1234" \
     "sk""-ant-""api03-1234567890abcdef" \
-    "AK""IA""0123456789ABCDEF"; do
+    "sk""-""1234567890abcdef1234567890abcdef" \
+    "AK""IA""0123456789ABCDEF" \
+    "AS""IA""0123456789ABCDEF"; do
     printf 'API_KEY=%s\n' "$key" >"$REPO_DIR/api.env"
     git -C "$REPO_DIR" add api.env
 

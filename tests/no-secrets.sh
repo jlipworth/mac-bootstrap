@@ -24,7 +24,7 @@ cd "$repo_root"
 case_sensitive_args=(
   -e '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----'
   -e '(^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'
-  -e '(^|[^A-Za-z0-9_])(sk-(proj|svcacct|admin|ant)-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}([^A-Za-z0-9]|$))'
+  -e '(^|[^A-Za-z0-9_])(sk-(proj|svcacct|admin|ant)-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{32,}|A(KIA|SIA)[0-9A-Z]{16}([^A-Za-z0-9]|$))'
   -e '(^|[^A-Za-z0-9])[A-Z0-9]{4}(-[A-Z0-9]{4}){5}([^A-Za-z0-9]|$)'
 )
 

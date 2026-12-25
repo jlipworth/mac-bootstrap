@@ -98,7 +98,8 @@ teardown() { teardown_test_env; }
 }
 
 @test "existing Homebrew, gh, and Codex commands are reused" {
-  mock_command brew 'exit 0'
+  mock_command brew '[[ "$1" == "shellenv" && "$2" == "bash" ]] && printf "export PATH=\"%s:\$PATH\"\n" "$MOCK_BIN"'
+  homebrew_bin() { printf '%s\n' "$MOCK_BIN/brew"; }
   mock_command gh 'exit 0'
   mock_command codex 'exit 0'
   run install_homebrew

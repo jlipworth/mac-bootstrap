@@ -156,7 +156,8 @@ EOF
   mock_local_command codex
   mock_command curl 'echo "should not download codex" >&2; exit 99'
 
-  ! command -v codex >/dev/null 2>&1
+  run command -v codex
+  [ "$status" -ne 0 ]
 
   run install_codex
   [ "$status" -eq 0 ]
@@ -192,9 +193,6 @@ EOF
 }
 
 @test "install_homebrew warns on Intel brew, installs native Homebrew, and leaves Intel untouched" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
-
   local intel_dir="$TEST_ROOT/usr/local/bin"
   local intel_brew="$intel_dir/brew"
   local native_dir="$TEST_ROOT/opt/homebrew/bin"
@@ -238,9 +236,6 @@ EOF
 }
 
 @test "install_homebrew fails post-install check when only Intel brew exists on PATH" {
-  export TMPDIR="$TEST_ROOT/tmp"
-  mkdir -p "$TMPDIR"
-
   local intel_dir="$TEST_ROOT/usr/local/bin"
   local intel_brew="$intel_dir/brew"
   local native_brew="$TEST_ROOT/opt/homebrew/bin/brew"

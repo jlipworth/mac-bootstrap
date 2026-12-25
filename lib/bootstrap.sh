@@ -114,7 +114,7 @@ validate_platform() {
   fi
   if [[ "$arch" == x86_64 ]] && is_rosetta; then
     printf -v bootstrap_cmd '%q' "${MB_BOOTSTRAP_PATH:-./bootstrap.sh}"
-    die "This shell is running under Rosetta 2; native Apple silicon (arm64) execution is required. Re-run with 'arch -arm64 ${bootstrap_cmd}' or disable \"Open using Rosetta\" for your terminal app."
+    die "This shell is running under Rosetta 2; native Apple silicon (arm64) execution is required. Re-run with 'arch -arm64 /bin/bash ${bootstrap_cmd}' or disable \"Open using Rosetta\" for your terminal app."
   fi
   die "This bootstrap supports Apple silicon (arm64) only."
 }
@@ -328,29 +328,41 @@ persist_shell_path() {
 
 verify_login_shell_path() {
   local zsh_binary="${MB_ZSH_BINARY:-/bin/zsh}"
-  local profile check_cmd
+  local profile check_cmd check_output missing_cmds
+  local check_rc=0
   profile="$(profile_path)"
-  check_cmd='command -v brew >/dev/null && command -v gh >/dev/null && command -v codex >/dev/null'
+  # shellcheck disable=SC2016
+  check_cmd='missing=""; command -v brew >/dev/null || missing="${missing:+$missing, }brew"; command -v gh >/dev/null || missing="${missing:+$missing, }gh"; command -v codex >/dev/null || missing="${missing:+$missing, }codex"; [[ -z "$missing" ]] || { printf "MB_MISSING_CMDS=%s\n" "$missing"; exit 1; }'
 
   [[ -x "$zsh_binary" ]] || die "The macOS Zsh executable is missing: $zsh_binary"
 
   if [[ -n "${ZDOTDIR:-}" ]]; then
-    env -i \
-      HOME="$HOME" \
-      USER="${USER:-}" \
-      LOGNAME="${LOGNAME:-}" \
-      ZDOTDIR="$ZDOTDIR" \
-      PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
-      "$zsh_binary" -lc "$check_cmd" </dev/null \
-      || die "A clean Zsh login shell cannot resolve brew, gh, and codex; check $profile."
+    check_output="$(
+      env -i \
+        HOME="$HOME" \
+        USER="${USER:-}" \
+        LOGNAME="${LOGNAME:-}" \
+        ZDOTDIR="$ZDOTDIR" \
+        PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+        "$zsh_binary" -lc "$check_cmd" </dev/null
+    )" || check_rc=$?
   else
-    env -i \
-      HOME="$HOME" \
-      USER="${USER:-}" \
-      LOGNAME="${LOGNAME:-}" \
-      PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
-      "$zsh_binary" -lc "$check_cmd" </dev/null \
-      || die "A clean Zsh login shell cannot resolve brew, gh, and codex; check $profile."
+    check_output="$(
+      env -i \
+        HOME="$HOME" \
+        USER="${USER:-}" \
+        LOGNAME="${LOGNAME:-}" \
+        PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+        "$zsh_binary" -lc "$check_cmd" </dev/null
+    )" || check_rc=$?
+  fi
+
+  if ((check_rc != 0)); then
+    missing_cmds="$(printf '%s\n' "$check_output" | sed -n 's/^MB_MISSING_CMDS=//p' | tail -n 1)"
+    if [[ -n "$missing_cmds" ]]; then
+      die "A clean Zsh login shell cannot resolve ${missing_cmds}; ensure its directory is added to $profile."
+    fi
+    die "A clean Zsh login shell cannot resolve brew, gh, and codex; check $profile and ensure each command's directory is added to it."
   fi
 
   log "A clean Zsh login shell resolves brew, gh, and codex."
@@ -381,7 +393,7 @@ authenticate_gh() {
     log "GitHub CLI is authenticated."
     return
   fi
-  is_interactive || die "GitHub authentication requires an interactive terminal. Run: GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web --clipboard"
+  is_interactive || die "GitHub authentication requires an interactive terminal. Run: GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web --clipboard (if an older gh is installed, run 'brew upgrade gh' first)"
   login_gh
   gh auth status --hostname github.com --active >/dev/null 2>&1 \
     || die "GitHub authentication was not completed (if an older gh is installed, run 'brew upgrade gh' and retry)."
